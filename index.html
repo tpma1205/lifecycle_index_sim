@@ -2,29 +2,68 @@
 <html lang="zh-TW">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta
       name="description"
-      content="指數投資配合生命週期槓桿策略的蒙地卡羅退休模擬器，評估退休提領成功率與資產預測。"
+      content="指數投資配合生命週期槓桿策略的蒙地卡羅退休模擬器，評估退休提領的資金存活率與資產預測。"
     />
     <title>退休策略模擬器 | Life-Cycle Simulator</title>
+    <meta name="theme-color" content="#03468e" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="退休策略模擬器" />
+    <meta property="og:description" content="用 1,000 條市場路徑，看看你的退休金能不能撐到 100 歲。" />
+    <meta property="og:url" content="https://tpma1205.github.io/lifecycle_index_sim/" />
+    <meta property="og:image" content="https://tpma1205.github.io/lifecycle_index_sim/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      // 在第一次繪製前決定主題，避免閃爍
+      (function () {
+        var saved = null;
+        try { saved = localStorage.getItem("lifecycle-sim:theme"); } catch (e) {}
+        var dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = saved || (dark ? "dark" : "light");
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700&family=Noto+Sans+TC:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles.css?v=3" />
+    <link rel="stylesheet" href="styles.css?v=4" />
   </head>
   <body>
+    <header class="topbar" id="topbar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path class="mark-fan" d="M4 26 28 5v21Z" />
+          <path class="mark-line" d="M4 26 28 14" />
+        </svg>
+        <h1>退休策略模擬器</h1>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="top-btn" id="shareBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 13v6h14v-6" /></svg>
+          分享
+        </button>
+        <button type="button" class="top-btn icon-only" id="themeBtn">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" /></svg>
+        </button>
+      </div>
+    </header>
+
     <div class="dashboard-wrapper">
-      <!-- 左側輸入面板 -->
-      <aside class="sidebar" id="sidebar" aria-label="模擬參數">
-        <header class="brand-header">
-          <h1>退休策略模擬器</h1>
-          <p class="section-desc">
-            以生命週期動態槓桿與 1,000 條蒙地卡羅路徑，評估退休提領的資金存活率。修改任何欄位，結果會自動更新。
-          </p>
+      <!-- 參數面板：桌機為左欄，手機為底部面板 -->
+      <aside class="sidebar" id="sidebar" aria-labelledby="paramsTitle">
+        <header class="params-header">
+          <h2 id="paramsTitle" tabindex="-1">模擬參數</h2>
+          <p class="params-note">修改後結果會自動更新</p>
+          <p class="sheet-rate" aria-hidden="true"><span class="rate-label">資金存活率</span><b class="rate-mirror"></b></p>
+          <button type="button" class="btn btn-primary-blue sheet-done" id="sheetDoneBtn">完成</button>
         </header>
 
         <form class="scrollable-content" id="paramsForm" novalidate>
@@ -71,7 +110,7 @@
                 <input type="number" id="annualVolatility" value="15" min="0" max="50" step="0.5" inputmode="decimal" aria-describedby="hintVol" />
                 <span class="suffix">%</span>
               </div>
-              <p class="hint" id="hintVol">股市長期波動率通常為 15%–20%</p>
+              <p class="hint" id="hintVol">股市長期波動率通常為 15%–20%，數字越大，每年漲跌越劇烈</p>
             </div>
             <div class="input-row">
               <label for="annualInflation">平均通膨率</label>
@@ -115,10 +154,11 @@
             <div class="title-with-actions">
               <h2 class="group-title" id="levTitle">階段槓桿配置</h2>
               <div class="leverage-actions">
-                <button type="button" class="text-btn" id="autoLevBtn">自動建議</button>
-                <button type="button" class="text-btn" id="resetLevBtn">全部 1.0x</button>
+                <button type="button" class="btn btn-quiet" id="resetLevBtn">全部 1x</button>
+                <button type="button" class="btn btn-outline" id="autoLevBtn">自動建議</button>
               </div>
             </div>
+            <svg class="lev-chart" id="levChart" aria-hidden="true"></svg>
             <div class="leverage-grid">
               <div class="lev-item"><label for="lev2025">20–25</label><input type="number" id="lev2025" value="1" min="0" max="5" step="0.01" inputmode="decimal" /><span class="suffix">x</span></div>
               <div class="lev-item"><label for="lev2630">26–30</label><input type="number" id="lev2630" value="1" min="0" max="5" step="0.01" inputmode="decimal" /><span class="suffix">x</span></div>
@@ -131,6 +171,7 @@
               <div class="lev-item"><label for="lev6165">61–65</label><input type="number" id="lev6165" value="1" min="0" max="5" step="0.01" inputmode="decimal" /><span class="suffix">x</span></div>
               <div class="lev-item"><label for="lev66plus">66+</label><input type="number" id="lev66plus" value="1" min="0" max="5" step="0.01" inputmode="decimal" /><span class="suffix">x</span></div>
             </div>
+            <p class="field-error" id="levError" role="alert"></p>
             <p class="hint">「自動建議」依人力資本與淨資產的比例計算，上限 2.0x。已經過去的年齡區間不列入計算。</p>
           </fieldset>
 
@@ -144,13 +185,13 @@
               </div>
               <p class="hint" id="hintSeed">相同參數與種子會得到相同結果，方便比較不同設定的差異</p>
             </div>
+            <div class="advanced-actions">
+              <button type="button" class="btn btn-quiet" id="resampleBtn">換一組市場路徑</button>
+              <button type="button" class="btn btn-quiet" id="restoreBtn">恢復預設值</button>
+            </div>
+            <p class="hint">你的輸入只會存在這個瀏覽器，不會上傳。</p>
           </fieldset>
         </form>
-
-        <div class="sidebar-footer">
-          <p class="form-error" id="formError" role="alert"></p>
-          <button type="button" class="btn-secondary" id="resampleBtn">換一組市場路徑</button>
-        </div>
       </aside>
 
       <!-- 右側主內容 -->
@@ -158,24 +199,38 @@
         <header class="main-header">
           <h2>模擬結果</h2>
           <p class="assumptions" id="assumptions"></p>
-          <a class="jump-link" href="#paramsForm">調整參數</a>
         </header>
+
+        <div class="shared-notice" id="sharedNotice" hidden>
+          <p>你正在檢視分享連結裡的設定，你自己的輸入仍然保留。</p>
+          <div class="shared-actions">
+            <button type="button" class="btn btn-outline" id="useMineBtn">回到我的設定</button>
+            <button type="button" class="btn btn-quiet" id="keepSharedBtn">存成我的設定</button>
+          </div>
+        </div>
+        <p class="visually-hidden" id="liveRegion" role="status"></p>
 
         <!-- 核心答案 -->
         <section class="panel answer" aria-labelledby="verdictHeadline">
           <div class="verdict">
             <span class="pill" id="verdictPill"></span>
             <h3 class="headline" id="verdictHeadline"></h3>
+            <div class="gauge" aria-hidden="true">
+              <div class="gauge-names"><span>高風險</span><span>邊際</span><span>穩健</span></div>
+              <div class="gauge-track"><i class="z-crit"></i><i class="z-warn"></i><i class="z-ok"></i><b class="gauge-marker" id="gaugeMarker"></b></div>
+              <div class="gauge-ticks"><span style="left: 75%">75%</span><span style="left: 90%">90%</span></div>
+            </div>
+            <p class="gauge-note" id="gaugeNote"></p>
             <p class="sub" id="verdictSub"></p>
           </div>
           <div class="stats">
             <div class="stat">
-              <span class="k">目標達成機率</span>
+              <span class="k">目標達成率</span>
               <span class="v" id="targetRateResult">--</span>
               <span class="note muted" id="targetRateNote"></span>
             </div>
             <div class="stat">
-              <span class="k">P50 退休時資產</span>
+              <span class="k">退休時資產</span>
               <span class="v" id="retireValueResult">--</span>
               <span class="note muted" id="retireValueNote"></span>
             </div>
@@ -192,10 +247,33 @@
           </div>
         </section>
 
+        <!-- 槓桿比較 -->
+        <section class="panel compare" aria-labelledby="compareTitle">
+          <div class="panel-head">
+            <h3 id="compareTitle" tabindex="-1">槓桿配置有幫助嗎？</h3>
+          </div>
+          <p class="compare-lead" id="compareLead"></p>
+          <table class="compare-table" id="compareTable">
+            <thead>
+              <tr>
+                <th scope="col">比較項目</th>
+                <th scope="col">全程 1x</th>
+                <th scope="col" class="col-mid" id="compareColName"></th>
+                <th scope="col">差距</th>
+              </tr>
+            </thead>
+            <tbody id="compareBody"></tbody>
+          </table>
+          <div class="compare-foot">
+            <p class="caveat">兩欄使用同一組市場路徑。<b>槓桿的結果偏樂觀：</b>模型只把每年報酬乘上倍數，沒有計入借貸成本，也沒有計入槓桿 ETF 每日重設的波動耗損。</p>
+            <button type="button" class="btn" id="applyLevBtn">套用建議配置</button>
+          </div>
+        </section>
+
         <!-- 扇形圖 -->
         <section class="panel" aria-labelledby="chartTitle">
           <div class="panel-head">
-            <h3 id="chartTitle">資產分佈預測</h3>
+            <h3 id="chartTitle">資產會怎麼變化</h3>
             <div class="toggles">
               <div class="seg" role="group" aria-label="縱軸刻度">
                 <button type="button" id="toggleLinear" aria-pressed="false">線性</button>
@@ -204,42 +282,53 @@
             </div>
           </div>
           <div class="legend">
-            <span><i class="sw outer"></i>P10–P90</span>
-            <span><i class="sw inner"></i>P25–P75</span>
-            <span><i class="sw line"></i>P50 中位數</span>
+            <span><i class="sw outer"></i>中間 80% 的路徑（P10–P90）</span>
+            <span><i class="sw inner"></i>中間 50% 的路徑（P25–P75）</span>
+            <span><i class="sw line"></i>中位數（P50）</span>
             <span><i class="sw tgt"></i>目標淨資產</span>
             <span><i class="sw ret"></i>退休年齡</span>
           </div>
-          <div class="chart" id="chart">
-            <svg id="fanChart" role="img" aria-label="各年齡資產分佈的扇形圖"></svg>
+          <div class="chart" id="chart" role="slider" tabindex="0" aria-label="檢視各年齡的資產分佈，用左右方向鍵移動" aria-orientation="horizontal">
+            <svg id="fanChart" aria-hidden="true"></svg>
             <div class="chart-tip" id="chartTip" hidden></div>
           </div>
           <p class="caption" id="chartCaption"></p>
+          <details class="data-table">
+            <summary>以表格檢視</summary>
+            <div class="table-wrap">
+              <table class="scenario-table quantile-table">
+                <thead>
+                  <tr><th scope="col">年齡</th><th scope="col">P10</th><th scope="col">P25</th><th scope="col" class="col-mid">P50</th><th scope="col">P75</th><th scope="col">P90</th></tr>
+                </thead>
+                <tbody id="quantileBody"></tbody>
+              </table>
+            </div>
+          </details>
         </section>
 
         <div class="lower">
           <!-- 情境比較 -->
           <section class="panel" aria-labelledby="scenarioTitle">
-            <div class="panel-head"><h3 id="scenarioTitle">情境比較</h3></div>
+            <div class="panel-head"><h3 id="scenarioTitle">運氣好壞差多少</h3></div>
             <div class="table-wrap">
               <table class="scenario-table">
                 <thead>
                   <tr>
                     <th scope="col">指標</th>
-                    <th scope="col"><span class="q">P25</span>悲觀</th>
+                    <th scope="col"><span class="q">P25</span>較差</th>
                     <th scope="col" class="col-mid"><span class="q">P50</span>中位數</th>
-                    <th scope="col"><span class="q">P75</span>樂觀</th>
+                    <th scope="col"><span class="q">P75</span>較好</th>
                   </tr>
                 </thead>
                 <tbody id="scenarioBody"></tbody>
               </table>
             </div>
-            <p class="caption">P25 表示每一年都有 25% 的路徑資產低於此值。金額皆為當年度金額，未扣除通膨。</p>
+            <p class="caption">P25 表示每一年都有 25% 的路徑資產低於此值，P75 則有 75% 低於此值。金額為當年度金額，小字為換算成今天的購買力。</p>
           </section>
 
           <!-- 資金耗盡年齡 -->
           <section class="panel" aria-labelledby="depletionTitle">
-            <div class="panel-head"><h3 id="depletionTitle">資金耗盡年齡</h3></div>
+            <div class="panel-head"><h3 id="depletionTitle">資金會在幾歲用完</h3></div>
             <p class="caption caption-top" id="depletionCaption"></p>
             <div id="depletionChart"></div>
           </section>
@@ -273,9 +362,33 @@
             </ul>
           </details>
         </section>
+
+        <footer class="disclaimer">
+          <p>本工具僅供學術研究與投資策略模擬參考。結果來自數學模型與你輸入的假設，不保證未來市況表現，也不構成投資建議。投資一定有風險，使用前請諮詢專業理財顧問。</p>
+          <p>本專案為獨立開發，與 Firstrade Securities Inc. 或任何券商沒有關聯。</p>
+        </footer>
       </main>
     </div>
 
-    <script src="simulator.js?v=3"></script>
+    <!-- 手機版固定結果列 -->
+    <div class="result-bar" id="resultBar">
+      <p><span class="rate-label">資金存活率</span><b class="rate-mirror"></b></p>
+      <button type="button" class="btn btn-primary-blue" id="openSheetBtn" aria-haspopup="dialog" aria-controls="sidebar" aria-expanded="false">調整參數</button>
+    </div>
+    <div class="backdrop" id="backdrop"></div>
+
+    <dialog class="share-dialog" id="shareDialog" aria-labelledby="shareTitle">
+      <h2 id="shareTitle">分享這組設定</h2>
+      <p>拿到連結的人會看到你的<b>年齡、淨資產、每月投入</b>等所有輸入。這些數字只放在網址裡，不會傳到伺服器。</p>
+      <label for="shareUrl">連結</label>
+      <input type="text" id="shareUrl" readonly />
+      <p class="share-status" id="shareStatus" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-quiet" id="shareCloseBtn">關閉</button>
+        <button type="button" class="btn btn-primary-blue" id="copyBtn">複製連結</button>
+      </div>
+    </dialog>
+
+    <script src="simulator.js?v=4"></script>
   </body>
 </html>

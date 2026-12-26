@@ -276,20 +276,45 @@ function validate(p, leverages) {
   return null;
 }
 
+// 錯誤訊息直接顯示在出錯的欄位下方；槓桿欄位共用格線下方的一則
+function errorElFor(fieldId) {
+  if (LEVERAGE_BUCKETS.some((b) => b.id === fieldId)) return $("levError");
+  return $(`${fieldId}Error`);
+}
+
+function createErrorSlots() {
+  FIELD_IDS.forEach((id) => {
+    const slot = document.createElement("p");
+    slot.className = "field-error";
+    slot.id = `${id}Error`;
+    slot.setAttribute("role", "alert");
+    $(id).closest(".input-wrapper").after(slot);
+  });
+}
+
 function showError(error) {
   document
     .querySelectorAll(".input-wrapper.invalid, .lev-item.invalid")
     .forEach((el) => el.classList.remove("invalid"));
-  $("formError").textContent = error ? error.message : "";
-  $("resultsSection").classList.toggle("is-stale", !!error);
-  if (error) {
-    const wrapper = $(error.field).closest(".input-wrapper, .lev-item");
-    if (wrapper) wrapper.classList.add("invalid");
-    $(error.field).setAttribute("aria-invalid", "true");
-  }
-  FIELD_IDS.concat(LEVERAGE_BUCKETS.map((b) => b.id)).forEach((id) => {
-    if (!error || id !== error.field) $(id).removeAttribute("aria-invalid");
+  document.querySelectorAll(".field-error").forEach((el) => {
+    if (!error || el !== errorElFor(error.field)) el.textContent = "";
   });
+  document.body.classList.toggle("has-error", !!error);
+  document.querySelectorAll(".rate-label").forEach((el) => {
+    el.textContent = error ? "輸入有誤，結果未更新" : "資金存活率";
+  });
+  FIELD_IDS.concat(LEVERAGE_BUCKETS.map((b) => b.id)).forEach((id) => {
+    $(id).removeAttribute("aria-invalid");
+    $(id).removeAttribute("aria-errormessage");
+  });
+  if (!error) return;
+
+  const input = $(error.field);
+  const slot = errorElFor(error.field);
+  if (slot.textContent !== error.message) slot.textContent = error.message;
+  input.closest(".input-wrapper, .lev-item").classList.add("invalid");
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-errormessage", slot.id);
 }
 
 // ============================================
@@ -308,7 +333,32 @@ function formatAxisMoney(v) {
   return `${numFmt.format(Math.round(v))}萬`;
 }
 
-function successLevel(rate) {
+// 1,000 條路徑的抽樣誤差約 2 個百分點，因此只顯示整數
+function formatRate(rate) {
+  if (rate < 100 && rate >= 99.5) return ">99%";
+  if (rate > 0 && rate < 0.5) return "<1%";
+  return `${Math.round(rate)}%`;
+}
+
+// 95% 信賴區間的半寬，單位為百分點
+function samplingError(rate) {
+  const p = rate / 100;
+  return Math.max(1, Math.round(196 * Math.sqrt((p * (1 - p)) / SIMULATION_COUNT)));
+}
+
+// 把某個年齡的當年度金額換算成今天的購買力
+function toTodayValue(value, age, params) {
+  return value / Math.pow(1 + params.annualInflation, age - params.currentAge);
+}
+
+function todayNote(value, age, params) {
+  if (!value || params.annualInflation === 0) return "";
+  return `今日約 <span class="nb">${formatMoney(toTodayValue(value, age, params))}</span>`;
+}
+
+// 以顯示用的整數判斷，避免畫面出現「90%」卻標成邊際
+function successLevel(displayRate) {
+  const rate = Math.round(displayRate);
   if (rate >= 90) return "ok";
   if (rate >= 75) return "warn";
   return "crit";
@@ -317,10 +367,13 @@ function successLevel(rate) {
 // ============================================
 // 結果呈現
 // ============================================
+const LEVEL_NAMES = { ok: "穩健", warn: "邊際", crit: "高風險" };
 const chartState = { log: true, results: null };
 
 function displayResults(results) {
   renderSummary(results);
+  renderComparison(results);
+  renderQuantileTable(results);
   renderScenarioTable(results);
   renderDepletion(results);
   drawChart();
@@ -333,28 +386,43 @@ function renderSummary(results) {
 
   const pill = $("verdictPill");
   pill.className = `pill ${level}`;
-  pill.textContent = `${{ ok: "穩健", warn: "邊際", crit: "高風險" }[level]}：資金存活率`;
+  pill.textContent = LEVEL_NAMES[level];
 
+  const rateText = formatRate(results.successRate);
   $("verdictHeadline").innerHTML =
-    `在 ${numFmt.format(SIMULATION_COUNT)} 條市場路徑中，<br>` +
-    `<span class="big ${level}">${results.successRate.toFixed(1)}%</span> 的情境資金可撐到 100 歲`;
+    `<span class="big ${level}">${rateText}</span>` +
+    `<span class="headline-text">的市場路徑中，資金能撐到 100 歲</span>`;
+  document
+    .querySelectorAll(".rate-mirror")
+    .forEach((el) => {
+      el.textContent = rateText;
+      el.className = `rate-mirror ${level}`;
+    });
+  $("gaugeMarker").style.left = `${results.successRate}%`;
+  $("gaugeNote").textContent =
+    `資金存活率，根據 ${numFmt.format(SIMULATION_COUNT)} 條市場路徑計算，抽樣誤差約 ±${samplingError(results.successRate)} 個百分點。` +
+    "90% 以上為穩健、75% 以上為邊際，是本工具自訂的門檻。";
+  announce(`資金存活率 ${rateText}，${LEVEL_NAMES[level]}`);
 
   const reach = mid.targetAgePoint
     ? `在 <b>${mid.targetAgePoint} 歲</b>達成 ${formatMoney(p.targetNW)}目標`
     : `<b>未能達成</b> ${formatMoney(p.targetNW)}目標`;
   const depleted = results.depletionAges;
   $("verdictSub").innerHTML =
-    `中位數情境${reach}，退休時資產 <b>${formatMoney(mid.retireValPoint)}</b>。` +
+    `以中位數來看，${reach}，退休時資產 <b>${formatMoney(mid.retireValPoint)}</b>。` +
     (depleted.length
-      ? ` 失敗的 ${numFmt.format(depleted.length)} 條路徑中，最早在 <b>${Math.min(...depleted)} 歲</b>耗盡資金。`
-      : " 沒有任何路徑在 100 歲前耗盡資金。");
+      ? `有 ${numFmt.format(depleted.length)} 條路徑撐不到 100 歲，最早在 <b>${Math.min(...depleted)} 歲</b>用完資金。`
+      : "沒有任何路徑在 100 歲前用完資金。");
 
   $("targetRateResult").innerHTML =
-    `${results.targetRate.toFixed(1)}<small>%</small>`;
-  $("targetRateNote").textContent = `目標 ${formatMoney(p.targetNW)}`;
+    formatRate(results.targetRate);
+  $("targetRateNote").textContent = `曾達到 ${formatMoney(p.targetNW)}的路徑比例`;
 
   $("retireValueResult").textContent = formatMoney(mid.retireValPoint);
-  $("retireValueNote").textContent = `${p.retireAge} 歲時的中位數`;
+  $("retireValueNote").innerHTML = 
+    [`${p.retireAge} 歲中位數`, todayNote(mid.retireValPoint, p.retireAge, p)]
+      .filter(Boolean)
+      .join("，");
 
   const rate =
     mid.retireValPoint > 0
@@ -362,7 +430,7 @@ function renderSummary(results) {
       : Infinity;
   const rateNote = $("withdrawRateNote");
   if (isFinite(rate)) {
-    $("withdrawRateResult").innerHTML = `${rate.toFixed(1)}<small>%</small>`;
+    $("withdrawRateResult").innerHTML = `${rate.toFixed(1)}%`;
     const rateLevel = rate <= 4 ? "ok" : rate <= 6 ? "warn" : "crit";
     rateNote.className = `note ${rateLevel}`;
     rateNote.textContent = rate <= 4 ? "低於 4% 法則" : "高於 4% 法則";
@@ -382,13 +450,107 @@ function renderSummary(results) {
     (_, i) => !$(LEVERAGE_BUCKETS[i].id).disabled,
   );
   const levText = levs.every((l) => l === levs[0])
-    ? `全程 ${levs[0].toFixed(1)}x 槓桿`
+    ? levs[0] === 1
+      ? "全程 1x（無槓桿）"
+      : `全程 ${levs[0].toFixed(2)}x 槓桿`
     : `槓桿 ${Math.min(...levs).toFixed(2)}–${Math.max(...levs).toFixed(2)}x`;
   $("assumptions").innerHTML =
     `<b>${p.currentAge} 歲</b> · 淨資產 <b>${formatMoney(p.currentNW)}</b> · ` +
     `每月投入 <b>${numFmt.format(p.monthlyInv)} 元</b> · ` +
     `報酬 <b>${(p.annualReturn * 100).toFixed(1)}%</b> / 波動 <b>${(p.annualVolatility * 100).toFixed(1)}%</b> · ` +
-    `<b>${p.retireAge} 歲</b>退休 · ${levText} · 種子 ${p.seed}`;
+    `<b>${p.retireAge} 歲</b>退休 · ${levText}`;
+}
+
+// 朗讀用：等輸入停下來才更新，避免每次按鍵都播報
+let announceTimer = null;
+function announce(text) {
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => ($("liveRegion").textContent = text), 800);
+}
+
+// 已過去的年齡區間固定為 1，與 readLeverages 一致
+function suggestedLeverages(params) {
+  return suggestLeverage(params).map((lev, i) =>
+    params.currentAge > LEVERAGE_BUCKETS[i].maxAge ? 1 : Number(lev.toFixed(2)),
+  );
+}
+
+const sameLeverages = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 0.005);
+
+function signed(n, unit) {
+  return n === 0 ? "相同" : `${n > 0 ? "+" : "−"}${numFmt.format(Math.abs(n))}${unit}`;
+}
+
+// 以「全程 1x」為基準，用同一組市場路徑比較目前（或建議）配置
+function renderComparison(results) {
+  const p = results.params;
+  const flat = LEVERAGE_BUCKETS.map(() => 1);
+  const suggested = suggestedLeverages(p);
+  const currentIsFlat = sameLeverages(results.leverages, flat);
+  const currentIsSuggested = sameLeverages(results.leverages, suggested);
+  const suggestedIsFlat = sameLeverages(suggested, flat);
+
+  const base = currentIsFlat ? results : simulate(p, flat);
+  const suggestedResults = currentIsSuggested ? results : simulate(p, suggested);
+  const other = currentIsFlat ? suggestedResults : results;
+
+  const rateGap = (r) => Math.round(r.successRate) - Math.round(base.successRate);
+  const nothingToCompare = currentIsFlat && suggestedIsFlat;
+  $("compareTable").hidden = nothingToCompare;
+
+  const button = $("applyLevBtn");
+  button.hidden = currentIsSuggested;
+  // 只有在建議配置確實較好時，才用主要按鈕鼓勵套用
+  const helps = suggestedResults.successRate > results.successRate;
+  button.className = `btn ${helps ? "btn-cta" : "btn-outline"}`;
+
+  if (nothingToCompare) {
+    $("compareLead").textContent =
+      "依你的儲蓄與淨資產，建議配置就是全程 1x，不需要使用槓桿。";
+    return;
+  }
+
+  const gap = rateGap(other);
+  const change =
+    gap === 0
+      ? "資金存活率沒有明顯差別"
+      : `資金存活率${gap > 0 ? "提高" : "降低"} ${Math.abs(gap)} 個百分點`;
+  $("compareLead").innerHTML = currentIsFlat
+    ? `你目前全程 1x。如果改用建議配置，${change}。`
+    : `和全程 1x 相比，你${currentIsSuggested ? "套用的建議" : "目前的"}配置讓${change}。`;
+  $("compareColName").innerHTML = currentIsFlat
+    ? "建議配置<small>預覽</small>"
+    : currentIsSuggested
+      ? "建議配置<small>使用中</small>"
+      : "目前配置";
+
+  const a = base.keyPoints.p50.retireValPoint;
+  const b = other.keyPoints.p50.retireValPoint;
+  const tone = gap > 0 ? "ok" : gap < 0 ? "crit" : "muted";
+  $("compareBody").innerHTML =
+    `<tr><th scope="row">資金存活率</th><td>${formatRate(base.successRate)}</td>` +
+    `<td class="col-mid"><b>${formatRate(other.successRate)}</b></td>` +
+    `<td><span class="note ${tone}">${signed(gap, "")}</span>${gap ? "<small>個百分點</small>" : ""}</td></tr>` +
+    `<tr><th scope="row">退休時資產<small>中位數</small></th><td>${formatMoney(a)}</td>` +
+    `<td class="col-mid"><b>${formatMoney(b)}</b></td>` +
+    `<td>${a > 0 ? signed(Math.round((b / a - 1) * 100), "%") : "—"}</td></tr>`;
+}
+
+function renderQuantileTable(results) {
+  const { ages, quantilePaths, params } = results;
+  $("quantileBody").innerHTML = ages
+    .map((age, i) => ({ age, i }))
+    .filter(({ age, i }) => i === 0 || age % 5 === 0 || age === params.retireAge)
+    .map(
+      ({ age, i }) =>
+        `<tr><th scope="row">${age} 歲</th>` +
+        QUANTILES.map(
+          (q) =>
+            `<td${q === 0.5 ? ' class="col-mid"' : ""}>${formatMoney(quantilePaths[q][i])}</td>`,
+        ).join("") +
+        "</tr>",
+    )
+    .join("");
 }
 
 function renderScenarioTable(results) {
@@ -400,22 +562,23 @@ function renderScenarioTable(results) {
   ];
   const rows = [
     {
-      label: `目標達成<small>首次 ≥ ${formatMoney(p.targetNW)}</small>`,
+      label: `達成目標<small>${formatMoney(p.targetNW)}</small>`,
       cell: (k) =>
         k.targetAgePoint
-          ? `${k.targetAgePoint} 歲<small>${formatMoney(k.targetValPoint)}</small>`
+          ? `${k.targetAgePoint} 歲`
           : '<span class="chip muted">未達成</span>',
     },
     {
       label: `退休時資產<small>${p.retireAge} 歲</small>`,
-      cell: (k) => formatMoney(k.retireValPoint),
+      cell: (k) =>
+        `${formatMoney(k.retireValPoint)}<small>${todayNote(k.retireValPoint, p.retireAge, p)}</small>`,
     },
     {
       label: "100 歲時",
       cell: (k) =>
         k.deathAgePoint
-          ? `<span class="chip crit">${k.deathAgePoint} 歲耗盡</span>`
-          : formatMoney(k.endValPoint),
+          ? `<span class="chip crit">${k.deathAgePoint} 歲用完</span>`
+          : `${formatMoney(k.endValPoint)}<small>${todayNote(k.endValPoint, 100, p)}</small>`,
     },
   ];
 
@@ -437,8 +600,8 @@ function renderDepletion(results) {
   const caption = $("depletionCaption");
 
   if (!ages.length) {
-    caption.textContent = `${numFmt.format(SIMULATION_COUNT)} 條路徑都沒有在 100 歲前耗盡資金。`;
-    box.innerHTML = '<p class="empty-hist">沒有失敗路徑</p>';
+    caption.textContent = `${numFmt.format(SIMULATION_COUNT)} 條路徑都沒有在 100 歲前用完資金。`;
+    box.innerHTML = '<p class="empty-hist">全部撐到 100 歲</p>';
     return;
   }
 
@@ -453,8 +616,8 @@ function renderDepletion(results) {
   const max = Math.max(...bins.map((b) => b.n));
 
   caption.textContent =
-    `${numFmt.format(ages.length)} 條路徑（${((ages.length / SIMULATION_COUNT) * 100).toFixed(1)}%）` +
-    "在 100 歲前耗盡資金，依耗盡年齡分組：";
+    `${numFmt.format(ages.length)} 條路徑（${formatRate((ages.length / SIMULATION_COUNT) * 100)}）` +
+    "在 100 歲前用完資金。各年齡區間的路徑數：";
   box.innerHTML =
     '<div class="hist">' +
     bins
@@ -499,7 +662,7 @@ function drawChart() {
   const tip = $("chartTip");
   const W = Math.max(300, container.clientWidth);
   const H = W < 600 ? 300 : 400;
-  const m = { l: 62, r: 16, t: 22, b: 44 };
+  const m = { l: 58, r: 14, t: 24, b: 44 };
   const iw = W - m.l - m.r;
   const ih = H - m.t - m.b;
 
@@ -562,7 +725,8 @@ function drawChart() {
     x1: rx, x2: rx, y1: m.t, y2: m.t + ih,
     stroke: "var(--muted)", "stroke-width": 1.2, "stroke-dasharray": "4 4",
   }, svg);
-  svgEl("text", { x: rx + 6, y: m.t + 4, class: "lbl" }, svg, `退休 ${p.retireAge} 歲`);
+  svgEl("text", { x: rx + (rx > m.l + iw - 90 ? -6 : 6), y: m.t - 8,
+    "text-anchor": rx > m.l + iw - 90 ? "end" : "start", class: "lbl" }, svg, `退休 ${p.retireAge} 歲`);
 
   // Target line
   const ty = y(p.targetNW);
@@ -571,17 +735,18 @@ function drawChart() {
     stroke: "var(--target)", "stroke-width": 1.2, "stroke-dasharray": "6 4",
   }, svg);
   svgEl("text", {
-    x: m.l + iw - 4, y: ty - 6, "text-anchor": "end", class: "lbl", style: "fill: var(--target)",
+    x: m.l + iw - 4, y: ty + 16, "text-anchor": "end", class: "lbl halo", style: "fill: var(--target-text)",
   }, svg,
     `目標 ${formatMoney(p.targetNW)}`);
 
   // Median line
   svgEl("polyline", {
     points: ages.map((a, i) => `${x(a)},${y(series[0.5][i])}`).join(" "),
-    fill: "none", stroke: "var(--accent)", "stroke-width": 2.5, "stroke-linejoin": "round",
+    fill: "none", stroke: "var(--accent)", "stroke-width": 2, "stroke-linejoin": "round",
   }, svg);
 
   // Median reaches target
+  const narrow = W < 600;
   const hitIdx = series[0.5].findIndex((v) => v >= p.targetNW);
   if (hitIdx >= 0) {
     const hx = x(ages[hitIdx]);
@@ -590,9 +755,13 @@ function drawChart() {
       cx: hx, cy: hy, r: 5,
       fill: "var(--surface)", stroke: "var(--target)", "stroke-width": 2.5,
     }, svg);
+    // 靠近左緣時改放右下方，避免壓到縱軸
+    const nearLeft = hx - m.l < 130;
     svgEl("text", {
-      x: hx - 8, y: hy - 10, "text-anchor": "end", class: "lbl", style: "fill: var(--ink)",
-    }, svg, `P50 於 ${ages[hitIdx]} 歲達標`);
+      x: nearLeft ? hx + 10 : hx - 8,
+      y: nearLeft ? hy + 20 : hy - 12,
+      "text-anchor": nearLeft ? "start" : "end", class: "lbl halo", style: "fill: var(--ink)",
+    }, svg, narrow ? `${ages[hitIdx]} 歲達標` : `中位數在 ${ages[hitIdx]} 歲達標`);
   }
 
   // Hover crosshair + tooltip
@@ -600,11 +769,9 @@ function drawChart() {
   const dot = svgEl("circle", { r: 4, fill: "var(--accent)", stroke: "var(--surface)", "stroke-width": 2, opacity: 0 }, svg);
   const hitArea = svgEl("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent" }, svg);
 
-  const onMove = (ev) => {
+  const show = (i) => {
+    chartState.index = i;
     const rect = svg.getBoundingClientRect();
-    const px = ((ev.clientX - rect.left) / rect.width) * W;
-    const i = Math.max(0, Math.min(ages.length - 1,
-      Math.round(((px - m.l) / iw) * (ages.length - 1))));
     const cx = x(ages[i]);
     cross.setAttribute("x1", cx);
     cross.setAttribute("x2", cx);
@@ -616,14 +783,24 @@ function drawChart() {
     const phase = ages[i] < p.retireAge ? "累積期" : "提領期";
     tip.innerHTML =
       `<div class="t">${ages[i]} 歲 · ${phase}</div>` +
-      [[0.9, "P90"], [0.75, "P75"], [0.5, "P50"], [0.25, "P25"], [0.1, "P10"]]
+      [[0.9, "P90"], [0.75, "P75"], [0.5, "中位數"], [0.25, "P25"], [0.1, "P10"]]
         .map(([q, name]) =>
           `<div class="r${q === 0.5 ? " mid" : ""}"><span>${name}</span><b>${formatMoney(series[q][i])}</b></div>`)
-        .join("");
+        .join("") +
+      (i > 0 && p.annualInflation > 0
+        ? `<div class="f">中位數${todayNote(series[0.5][i], ages[i], p) || "已用完"}</div>`
+        : "");
     tip.hidden = false;
+    setChartValue(i);
     const left = (cx / W) * rect.width;
     const tw = tip.offsetWidth;
-    tip.style.left = `${left + 14 + tw > rect.width ? left - 14 - tw : left + 14}px`;
+    tip.style.left = `${Math.max(0, left + 14 + tw > rect.width ? left - 14 - tw : left + 14)}px`;
+  };
+  const onMove = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const px = ((ev.clientX - rect.left) / rect.width) * W;
+    show(Math.max(0, Math.min(ages.length - 1,
+      Math.round(((px - m.l) / iw) * (ages.length - 1)))));
   };
   const onLeave = () => {
     tip.hidden = true;
@@ -634,11 +811,52 @@ function drawChart() {
   hitArea.addEventListener("pointerdown", onMove);
   hitArea.addEventListener("pointerleave", onLeave);
 
+  // 供鍵盤操作使用；重繪後索引可能超出新的年齡範圍
+  chartState.show = show;
+  chartState.hide = onLeave;
+  const retireIdx = p.retireAge - p.currentAge;
+  if (chartState.index === undefined || chartState.index >= ages.length)
+    chartState.index = retireIdx;
+  container.setAttribute("aria-valuemin", ages[0]);
+  container.setAttribute("aria-valuemax", ages[ages.length - 1]);
+  setChartValue(chartState.index);
+  if (container.matches(":focus-visible")) show(chartState.index);
+
   $("chartCaption").textContent =
-    "金額皆為當年度金額，未扣除通膨。" +
+    "圖中為當年度金額，未扣除通膨。" +
     (chartState.log
-      ? "對數刻度下，低於 10 萬的值貼齊底部。"
+      ? "對數刻度每一格代表 10 倍，低於 10 萬的值貼齊底部。"
       : "線性刻度下，尾端的高報酬路徑會壓縮前期的差異。");
+}
+
+function setChartValue(i) {
+  const { ages, quantilePaths } = chartState.results;
+  $("chart").setAttribute("aria-valuenow", ages[i]);
+  $("chart").setAttribute(
+    "aria-valuetext",
+    `${ages[i]} 歲，中位數 ${formatMoney(quantilePaths[0.5][i])}，` +
+      `P10 ${formatMoney(quantilePaths[0.1][i])}，P90 ${formatMoney(quantilePaths[0.9][i])}`,
+  );
+}
+
+function onChartKey(ev) {
+  if (!chartState.results) return;
+  const last = chartState.results.ages.length - 1;
+  const i = chartState.index;
+  const next = {
+    ArrowLeft: i - 1,
+    ArrowDown: i - 1,
+    ArrowRight: i + 1,
+    ArrowUp: i + 1,
+    PageDown: i - 10,
+    PageUp: i + 10,
+    Home: 0,
+    End: last,
+  }[ev.key];
+  if (ev.key === "Escape") chartState.hide();
+  if (next === undefined) return;
+  ev.preventDefault();
+  chartState.show(Math.max(0, Math.min(last, next)));
 }
 
 // ============================================
@@ -656,11 +874,11 @@ function updateTodayValueHints() {
 
   $("withdrawToday").textContent =
     valid && !isNaN(p.withdrawAmount)
-      ? `以 ${p.retireAge} 歲退休計，約等於今天的 ${formatMoney(toToday(p.withdrawAmount))}購買力。`
+      ? `以 ${p.retireAge} 歲退休計，約等於今天的 ${formatMoney(toToday(p.withdrawAmount))}的購買力。`
       : "";
   $("hintTarget").textContent =
     valid && !isNaN(p.targetNW)
-      ? `以 ${p.retireAge} 歲計，約等於今天的 ${formatMoney(toToday(p.targetNW))}購買力。`
+      ? `以 ${p.retireAge} 歲計，約等於今天的 ${formatMoney(toToday(p.targetNW))}的購買力。`
       : "";
 }
 
@@ -685,6 +903,44 @@ function updateLeverageInputsState() {
   });
 }
 
+// 槓桿隨年齡變化的階梯圖，數值由下方輸入欄位提供
+function drawLeverageChart() {
+  const svg = $("levChart");
+  const W = Math.max(200, svg.clientWidth || 311);
+  const H = 104;
+  const m = { l: 26, r: 4, t: 8, b: 18 };
+  const values = LEVERAGE_BUCKETS.map(({ id }) =>
+    $(id).disabled ? null : parseFloat($(id).value),
+  );
+  const top = Math.max(2, Math.ceil(Math.max(...values.map((v) => v || 0))));
+  const bw = (W - m.l - m.r) / values.length;
+  const y = (v) => m.t + (H - m.t - m.b) * (1 - Math.min(Math.max(v, 0), top) / top);
+
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML = "";
+  for (let t = 0; t <= top; t++) {
+    svgEl("line", {
+      x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), class: t === 0 ? "axis-line" : "grid-line",
+    }, svg);
+    svgEl("text", { x: m.l - 6, y: y(t) + 4, "text-anchor": "end" }, svg, `${t}x`);
+  }
+  let line = "";
+  let area = "";
+  values.forEach((v, i) => {
+    const x0 = m.l + i * bw;
+    if (v === null || isNaN(v)) return;
+    line += `${line ? "L" : "M"}${x0} ${y(v)}H${x0 + bw}`;
+    area += `M${x0} ${y(0)}V${y(v)}H${x0 + bw}V${y(0)}Z`;
+  });
+  svgEl("path", { d: area, fill: "var(--band-outer)" }, svg);
+  svgEl("path", { d: line, fill: "none", stroke: "var(--accent)", "stroke-width": 2 }, svg);
+  [[0, "20", "start"], [4, "41", "middle"], [9, "66+", "middle"]].forEach(([i, text, anchor]) =>
+    svgEl("text", {
+      x: m.l + i * bw + (anchor === "start" ? 0 : bw / 2), y: H - 4, "text-anchor": anchor,
+    }, svg, text),
+  );
+}
+
 function autoSetLeverage() {
   const p = readParams();
   const needed = ["currentAge", "currentNW", "monthlyInv", "annualReturn", "annualInflation", "retireAge"];
@@ -697,12 +953,14 @@ function autoSetLeverage() {
     $(LEVERAGE_BUCKETS[i].id).value = lev.toFixed(2);
   });
   updateLeverageInputsState();
+  drawLeverageChart();
   runSimulation();
 }
 
 function resetLeverage() {
   LEVERAGE_BUCKETS.forEach(({ id }) => ($(id).value = "1"));
   updateLeverageInputsState();
+  drawLeverageChart();
   runSimulation();
 }
 
@@ -719,6 +977,157 @@ function runSimulation() {
   chartState.results = simulate(params, leverages);
   window.lastSimulationResults = chartState.results;
   displayResults(chartState.results);
+  persistInputs();
+}
+
+// ============================================
+// 儲存與分享
+// ============================================
+const STORE_KEY = "lifecycle-sim:inputs";
+const THEME_KEY = "lifecycle-sim:theme";
+// 檢視分享連結時不覆寫使用者自己的輸入，改動只更新網址
+let isShared = false;
+
+// 無痕模式或停用儲存時 localStorage 會丟出例外，此時退回不儲存
+const store = {
+  get(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* 不儲存也能正常使用 */
+    }
+  },
+  remove(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* 同上 */
+    }
+  },
+};
+
+function serializeInputs() {
+  const q = new URLSearchParams();
+  FIELD_IDS.forEach((id) => q.set(id, $(id).value));
+  q.set("lev", LEVERAGE_BUCKETS.map(({ id }) => $(id).value).join("_"));
+  return q.toString();
+}
+
+// 套用一組序列化的輸入；內容不完整或無效時還原並回傳 false
+function applyInputs(text) {
+  const before = serializeInputs();
+  const fill = (raw) => {
+    const q = new URLSearchParams(raw);
+    const levs = (q.get("lev") || "").split("_");
+    if (levs.length !== LEVERAGE_BUCKETS.length) return false;
+    FIELD_IDS.forEach((id) => ($(id).value = q.get(id) || ""));
+    LEVERAGE_BUCKETS.forEach(({ id }, i) => ($(id).value = levs[i]));
+    updateLeverageInputsState();
+    return !validate(readParams(), readLeverages());
+  };
+  if (fill(text)) return true;
+  fill(before);
+  return false;
+}
+
+function persistInputs() {
+  if (isShared) history.replaceState(null, "", `#${serializeInputs()}`);
+  else store.set(STORE_KEY, serializeInputs());
+}
+
+function setShared(on) {
+  isShared = on;
+  $("sharedNotice").hidden = !on;
+  if (!on && location.hash)
+    history.replaceState(null, "", location.pathname + location.search);
+}
+
+function loadInitialInputs() {
+  const hash = location.hash.slice(1);
+  if (hash.includes("currentAge=") && applyInputs(hash)) {
+    setShared(true);
+    return;
+  }
+  const saved = store.get(STORE_KEY);
+  if (saved) applyInputs(saved);
+}
+
+function refreshAll() {
+  updateLeverageInputsState();
+  updateTodayValueHints();
+  drawLeverageChart();
+  runSimulation();
+}
+
+function openShareDialog() {
+  const url = `${location.origin === "null" ? "file://" : location.origin}${location.pathname}#${serializeInputs()}`;
+  $("shareUrl").value = url;
+  $("shareStatus").textContent = document.body.classList.contains("has-error")
+    ? "目前有欄位填寫有誤，請先修正再分享。"
+    : "";
+  $("copyBtn").disabled = document.body.classList.contains("has-error");
+  $("shareDialog").showModal();
+}
+
+async function copyShareUrl() {
+  try {
+    await navigator.clipboard.writeText($("shareUrl").value);
+    $("shareStatus").textContent = "已複製連結。";
+  } catch {
+    $("shareUrl").select();
+    $("shareStatus").textContent = "無法自動複製，連結已選取，請手動複製。";
+  }
+}
+
+// ============================================
+// 主題
+// ============================================
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const label = theme === "dark" ? "切換為淺色模式" : "切換為深色模式";
+  $("themeBtn").setAttribute("aria-label", label);
+  $("themeBtn").title = label;
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  const system = systemDark.matches ? "dark" : "light";
+  // 選回與系統相同的主題時，恢復跟隨系統
+  if (next === system) store.remove(THEME_KEY);
+  else store.set(THEME_KEY, next);
+  applyTheme(next);
+}
+
+// ============================================
+// 手機版參數面板
+// ============================================
+const mobileLayout = window.matchMedia("(max-width: 860px)");
+
+function setSheet(open) {
+  const wasOpen = document.body.classList.contains("sheet-open");
+  if (open === wasOpen) return;
+  document.body.classList.toggle("sheet-open", open);
+  $("openSheetBtn").setAttribute("aria-expanded", String(open));
+  ["topbar", "resultsSection", "resultBar"].forEach((id) => ($(id).inert = open));
+  if (open) {
+    $("sidebar").setAttribute("role", "dialog");
+    $("sidebar").setAttribute("aria-modal", "true");
+    $("paramsTitle").focus({ preventScroll: true });
+    drawLeverageChart();
+  } else {
+    $("sidebar").removeAttribute("role");
+    $("sidebar").removeAttribute("aria-modal");
+    if (mobileLayout.matches) $("openSheetBtn").focus({ preventScroll: true });
+  }
 }
 
 let debounceTimer = null;
@@ -737,14 +1146,68 @@ function bindSegmented(onId, offId, key, value) {
 }
 
 function init() {
+  createErrorSlots();
+  const defaults = serializeInputs();
+  loadInitialInputs();
+
   $("paramsForm").addEventListener("input", (ev) => {
     if (ev.target.id === "currentAge") updateLeverageInputsState();
     updateTodayValueHints();
+    drawLeverageChart();
     scheduleSimulation();
   });
   $("paramsForm").addEventListener("submit", (ev) => ev.preventDefault());
   $("autoLevBtn").addEventListener("click", autoSetLeverage);
+  $("applyLevBtn").addEventListener("click", () => {
+    autoSetLeverage();
+    // 套用後按鈕會消失，把焦點移到結果標題附近
+    $("compareTitle").focus({ preventScroll: true });
+  });
   $("resetLevBtn").addEventListener("click", resetLeverage);
+  $("restoreBtn").addEventListener("click", () => {
+    applyInputs(defaults);
+    refreshAll();
+  });
+
+  $("shareBtn").addEventListener("click", openShareDialog);
+  $("copyBtn").addEventListener("click", copyShareUrl);
+  $("shareCloseBtn").addEventListener("click", () => $("shareDialog").close());
+  $("keepSharedBtn").addEventListener("click", () => {
+    setShared(false);
+    persistInputs();
+  });
+  $("useMineBtn").addEventListener("click", () => {
+    setShared(false);
+    applyInputs(store.get(STORE_KEY) || defaults);
+    refreshAll();
+  });
+  window.addEventListener("hashchange", () => {
+    if (location.hash.includes("currentAge=")) location.reload();
+  });
+
+  applyTheme(document.documentElement.dataset.theme);
+  $("themeBtn").addEventListener("click", toggleTheme);
+  systemDark.addEventListener("change", (ev) => {
+    if (!store.get(THEME_KEY)) applyTheme(ev.matches ? "dark" : "light");
+  });
+
+  $("openSheetBtn").addEventListener("click", () => setSheet(true));
+  $("sheetDoneBtn").addEventListener("click", () => setSheet(false));
+  $("backdrop").addEventListener("click", () => setSheet(false));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") setSheet(false);
+  });
+  mobileLayout.addEventListener("change", () => {
+    setSheet(false);
+    drawLeverageChart();
+  });
+
+  $("chart").addEventListener("keydown", onChartKey);
+  $("chart").addEventListener("focus", () => {
+    if ($("chart").matches(":focus-visible") && chartState.show)
+      chartState.show(chartState.index);
+  });
+  $("chart").addEventListener("blur", () => chartState.hide && chartState.hide());
   $("resampleBtn").addEventListener("click", () => {
     $("seed").value = 1 + Math.floor(Math.random() * 99999);
     runSimulation();
@@ -766,9 +1229,7 @@ function init() {
     window.addEventListener("resize", drawChart);
   }
 
-  updateLeverageInputsState();
-  updateTodayValueHints();
-  runSimulation();
+  refreshAll();
 }
 
 init();
